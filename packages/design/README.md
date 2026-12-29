@@ -63,7 +63,7 @@ The last column says which tokens have a dark value of their own. The others kee
 | `--aic-accent` | The background of the main buttons, such as connect, send and the floating chat button. | Yes |
 | `--aic-accent-ink` | The colour of the text and icons on `--aic-accent`. | Yes |
 | `--aic-cyan` | The colour of live activity: the connection's ring, a running tool, the caret of an answer and the dictation bars. | No |
-| `--aic-cyan-soft` | The softer cyan of the rings' lines and of the dictation bars while they wait. | No |
+| `--aic-cyan-soft` | The softer cyan of the rings' lines, of the border of the disc inside a ring and of the dictation bars while they wait. | No |
 | `--aic-cyan-faint` | The faintest cyan: selected text, the glow around a focused question box and the rings at rest. | Yes |
 | `--aic-halo` | The pale halo around the connection's disc, and the background behind tool and file icons. | Yes |
 | `--aic-chip` | The background of the connection's disc and of the round chips that hold the providers' marks. | No |
@@ -74,14 +74,14 @@ The last column says which tokens have a dark value of their own. The others kee
 | `--aic-field-edge` | The border colour of fields, the question box, the search bar and secondary buttons. | Yes |
 | `--aic-backdrop` | The colour laid over the page behind the connect window and an enlarged image. | Yes |
 | `--aic-shadow` | The shadow of the connect window, the panel, the popup and an enlarged image. | Yes |
-| `--aic-radius` | The corner radius of the connect window, the popup and the inline chat. | No |
+| `--aic-radius` | The corner radius of the connect window, the popup and the inline chat, and 6 px less, that of the zone a file is dropped on. | No |
 | `--aic-width` | The largest width of the connect window. | No |
 | `--aic-panel-width` | The largest width of the side panel. | No |
 | `--aic-popup-width` | The largest width of the popup. | No |
 | `--aic-popup-height` | The largest height of the popup. | No |
 | `--aic-inline-height` | The height of the inline chat. | No |
 | `--aic-page-width` | The largest width of the conversation's column in the full page chat. | No |
-| `--aic-layer` | The `z-index` of the panel and the popup, from which the floating button, the full page chat and the enlarged image take theirs. | No |
+| `--aic-layer` | The `z-index` of the floating button, which sits one below it, and the base of the enlarged image's. A browser without popovers places the panel, the popup and the full page chat with it too. | No |
 
 ## Licence
 

@@ -723,7 +723,7 @@ The colours, the font, the radii and the sizes of the connect window and the mod
 }
 ```
 
-Every token has a light and a dark value, and the modules follow your site's theme. The [theming guide](https://tensorpass.app/docs/guides/theming) lists each token with its default.
+15 of the 29 tokens have a dark value, which an element with `data-aic-theme="dark"` takes. If your site changes one of them, set it again under `[data-aic-theme='dark']`. The README of `@tensorpass/aiconnect-design` lists every token, and the [theming guide](https://tensorpass.app/docs/guides/theming) gives its default.
 
 ## Languages and right to left
 
