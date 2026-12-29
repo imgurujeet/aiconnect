@@ -19,9 +19,9 @@ const ACKNOWLEDGEMENT_WAIT_MS = DEFAULT_REQUEST_TIMEOUT_MSEC;
 const ACKNOWLEDGED = 'notifications/subscriptions/acknowledged';
 
 // How a subscription ended: with the task's end; its stream dropped after the server acknowledged the task; one of its
-// requests did not reach the server; the server refused it, left the task out of its acknowledgement or acknowledged
-// nothing in time; or the server no longer knows the task.
-export type Watched = TaskEnd | 'dropped' | 'unreached' | 'refused' | 'unknown';
+// requests did not reach the server; the server refused it or acknowledged nothing in time; the server left the task
+// out of its acknowledgement, as a server that pushes no state does; or it no longer knows the task.
+export type Watched = TaskEnd | 'dropped' | 'unreached' | 'refused' | 'unfollowed' | 'unknown';
 
 type Params = { _meta?: Record<string, unknown>; notifications?: { taskIds?: unknown } } | undefined;
 
@@ -80,6 +80,9 @@ export class TaskSubscription {
 
   // Opens the subscription and gives how it ended. Aborting `signal` closes it and rejects with the signal's reason.
   async watch(signal: AbortSignal): Promise<Watched> {
+    // A signal aborted before this point, as by a Stop while the client connected, fires no `abort` event any more.
+    // Without this check the wait lasted until the acknowledgement's time ran out, and the task was never cancelled.
+    signal.throwIfAborted();
     const closing = new AbortController();
     let stopped: () => void = () => {};
     const watched = new Promise<Watched>((resolve, reject) => {
@@ -108,7 +111,8 @@ export class TaskSubscription {
     }
   }
 
-  // A notification of this subscription: its acknowledgement, which must name the task, or a state of the task.
+  // A notification of this subscription: its acknowledgement, which names the task when the server follows it, or a
+  // state of the task.
   private heard(notification: JSONRPCNotification, signal: AbortSignal): void {
     const subscription = subscriptionOf(notification);
     const ours = subscription === undefined || subscription === this.id;
@@ -117,7 +121,7 @@ export class TaskSubscription {
       clearTimeout(this.acknowledgement);
       const named = (notification.params as Params)?.notifications?.taskIds;
       if (!Array.isArray(named) || !named.includes(this.taskId)) {
-        this.settle('refused');
+        this.settle('unfollowed');
         return;
       }
       this.reading = this.read(signal);

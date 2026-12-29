@@ -11,14 +11,17 @@
 // key named after the module's form (savedConversation.ts).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { answeringState } from '@tensorpass/aiconnect';
-import type { ApprovalSetting, ConnectionState, GuardPolicy, ToolSource } from '@tensorpass/aiconnect';
+import { answeringState, hasMcpTask } from '@tensorpass/aiconnect';
+import type { ApprovalSetting, ConnectionState, GuardPolicy, ToolCall, ToolSource } from '@tensorpass/aiconnect';
 import { useAiConnect } from '../../AiConnectProvider.tsx';
-import { useChatKeptUnder, useSignInEnd } from '../../useAiChat.ts';
+import { useChatKeptUnder, useConversationEnd } from '../../useAiChat.ts';
 import { useConversationKey } from '../../useKeptConversation.ts';
+import type { SiteVisitor } from '../../siteVisitor.ts';
 import type { ChatVariant } from '../../savedConversation.ts';
 import type { AskedQuestion, ChatTurn } from '../../useAiChat.ts';
+import { mcpTools } from './mcpTools.ts';
 import { SignInStarts } from './signInStarts.ts';
+import { usePageNames } from './usePageNames.ts';
 
 export interface ModuleChatOptions {
   system: string;
@@ -27,31 +30,13 @@ export interface ModuleChatOptions {
   guards?: GuardPolicy;
   toolImages?: boolean;
   approval?: ApprovalSetting;
+  visitor?: SiteVisitor;
   // The module's form, which names the key its conversation is kept under, or null for one that keeps none.
   variant: ChatVariant | null;
 }
 
 // The states in which the connection is still settling on its own, without the visitor.
 const SETTLING = new Set<ConnectionState['status']>(['checking', 'connecting']);
-
-// The site's MCP tools, loaded and connected on the first question: a page whose visitor asks
-// nothing never downloads the MCP client and its schema library. The module also renders on the
-// server, where a relative address has no page to resolve against. A failed load is forgotten, so the
-// next question loads the client again.
-function mcpTools(url: string): ToolSource {
-  let source: Promise<ToolSource> | null = null;
-  const connected = () => {
-    source ??= import('@tensorpass/aiconnect/mcp').then(({ McpToolSource }) => new McpToolSource(url), (error) => {
-      source = null;
-      throw error;
-    });
-    return source;
-  };
-  return {
-    listTools: async (options) => (await connected()).listTools(options),
-    callTool: async (name, args, options) => (await connected()).callTool(name, args, options),
-  };
-}
 
 // The states in which asking a question asks the wallet to connect.
 const READY_TO_CONNECT = new Set<ConnectionState['status']>(['disconnected', 'error']);
@@ -147,6 +132,15 @@ function useCarriedDraft(): [string, () => void] {
 // The refusals that end TensorPass's free answers on the page (freeAnswers.ts of the core).
 const FREE_ENDED = new Set<string>(['free_used', 'free_busy', 'free_refused']);
 
+// The refusals that say something is used up, which the chat tells the visitor without the red of a failure.
+const USED_UP = new Set<string>([
+  ...FREE_ENDED, 'free_week_used', 'plan_inactive', 'plan_budget_spent', 'plan_level_not_included', 'account_no_credit',
+  'account_limit', 'site_busy', 'site_daily_limit',
+]);
+
+/** Whether the answer stopped at a limit or without credit, where nothing broke. */
+export const usedUp = (refusal: string | null): boolean => refusal !== null && USED_UP.has(refusal);
+
 /** Whether the answer failed because TensorPass's free answers ended, which the invitation to sign in says. */
 export const endedFree = (refusal: string | null): boolean => refusal !== null && FREE_ENDED.has(refusal);
 
@@ -197,10 +191,19 @@ function useFreeEnd({ refusal, turns, dropFailedTurn }: FreeEndChat,
   }, []);
 }
 
-export function useModuleChat({ system, tools, mcp, guards, toolImages, approval, variant }: ModuleChatOptions) {
+export function useModuleChat(options: ModuleChatOptions) {
+  const { system, tools, mcp, guards, toolImages, approval, visitor, variant } = options;
   const toolSource = useMemo(() => tools ?? (mcp ? mcpTools(mcp) : undefined), [tools, mcp]);
+  // The page continues a turn it takes back only for a call whose task the tab recorded on the server of `mcp`: a call
+  // the server ran as no task costs no request of the visitor's account and loads no MCP client.
+  const holds = useMemo(() => (tools || !mcp ? undefined : (call: ToolCall, conversationId: string | undefined) => (
+    conversationId !== undefined && hasMcpTask(mcp, { callId: call.id, conversationId })
+  )), [tools, mcp]);
   const keptAs = useConversationKey(variant, system);
-  const { chat, continueTurn } = useChatKeptUnder({ system, tools: toolSource, guards, toolImages, approval }, keptAs);
+  const { chat, continueTurn } = useChatKeptUnder(
+    // AnswerText draws a link only where `linkAllowed` says so, and no image and no HTML of an answer.
+    { system, tools: toolSource, guards, foreignAddresses: 'text', toolImages, approval, visitor }, keptAs, holds,
+  );
   const starts = useSignInStarts();
   const { pendingQuestion, ask: askNow, forget } = usePendingQuestion(chat.send, starts);
   const [draft, dropDraft] = useCarriedDraft();
@@ -217,14 +220,14 @@ export function useModuleChat({ system, tools, mcp, guards, toolImages, approval
     resetChat();
     forget();
   }, [dropWait, resetChat, forget]);
-  // The chat starts again as the sign in that answered it ends (useAiChat.ts), and the question it kept, the wait
-  // for a sign in and the question a hand over carried go with it.
-  const signInEnded = useCallback(() => {
+  // The chat starts again as the sign in that answered it ends or its visitor leaves the site's account (useAiChat.ts),
+  // and the question it kept, the wait for a sign in and the question a hand over carried go with it.
+  const dropQuestions = useCallback(() => {
     dropWait();
     forget();
     dropDraft();
   }, [dropWait, forget, dropDraft]);
-  useSignInEnd(signInEnded);
+  useConversationEnd(visitor, dropQuestions);
 
   // Try again. A turn that failed before any of its tools ran is asked again in its place through `ask`, which
   // connects the site first when the visitor's AI left the page; the chat continues a turn whose tools ran.
@@ -238,7 +241,8 @@ export function useModuleChat({ system, tools, mcp, guards, toolImages, approval
     }
   }, [turns, ask, dropFailedTurn, continueTurn]);
 
-  return { ...chat, ask, reset, retry, pendingQuestion, draft, keptAs };
+  const names = usePageNames(system, turns);
+  return { ...chat, ask, reset, retry, pendingQuestion, draft, keptAs, names };
 }
 
 export type ModuleChat = ReturnType<typeof useModuleChat>;

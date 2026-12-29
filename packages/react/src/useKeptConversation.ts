@@ -24,6 +24,11 @@
 // they keep nothing until New chat, since the turns on the page are that account's. Their end forgets nothing, so a
 // sign in on that page goes on with the conversation.
 //
+// A conversation kept for a visitor signed in to the site's own accounts goes back to that visitor alone
+// (siteVisitor.ts). While the site does not tell who is signed in, the page leaves the record as it is, shows none of
+// it and keeps nothing over it, and takes it back or forgets it once the site tells. The chat starts again as its
+// visitor leaves (`useConversationEnd`, useAiChat.ts), which forgets the record.
+//
 // A chat whose tool source can resume a call (`ToolSource.resume`) takes the calls of the last answer back waiting for
 // their result, for the chat to ask the source for them (chatRun.ts); any other chat gives them the interrupted result.
 // The source finds the task of a call under the id of the conversation (`conversationId`), which the chat draws as the
@@ -33,21 +38,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { answeringState, createChatGuard, forgetConversationTasks } from '@tensorpass/aiconnect';
-import type { AiConnect, ChatGuard, ChatMessage, ConnectionState, GuardPolicy } from '@tensorpass/aiconnect';
+import type {
+  AiConnect, ChatGuard, ChatMessage, ConnectionState, ForeignAddresses, GuardPolicy,
+} from '@tensorpass/aiconnect';
 import {
   belongsTo, claimConversation, conversationKey, forgetSaved, keptConversation, newConversationId, readConversation,
   webSignInOf, writeConversation,
 } from './savedConversation.ts';
 import type { Answerer, ChatVariant, SavedConversation } from './savedConversation.ts';
 import type { RunningAnswer } from './chatRun.ts';
+import { visitorClaim } from './siteVisitor.ts';
+import type { SiteVisitor } from './siteVisitor.ts';
 import type { ChatTurn } from './useAiChat.ts';
 
 // The states of a page that lost the AI it had: no wallet and no web account, or a wallet that does not connect the
 // site. They forget the conversation only after the page was connected.
 const LOST = new Set<ConnectionState['status']>(['noWallet', 'disconnected']);
 
-// Who answers the page, or null when nothing does.
+// TensorPass's free answers, as they answer a page or once they ended on it.
+const FREE_ANSWERS: Answerer = { account: 'tensorpass', signInId: null, free: true };
+
+// Who the page's conversation belongs to, or null when nothing answers the page. Free answers that ended still hold
+// theirs: the last one ends them with its first bytes, before the page can keep it, and a page loaded after it shows
+// the conversation above the invitation to sign in.
 function answererOf(state: ConnectionState): Answerer | null {
+  if (state.status === 'noWallet' && state.free?.ended) {
+    return FREE_ANSWERS;
+  }
   const answering = answeringState(state);
   return answering && {
     account: answering.account ?? null, signInId: answering.signInId ?? null, free: state.status !== 'connected',
@@ -61,6 +78,9 @@ export interface KeptChat {
   client: AiConnect;
   system: string;
   guards?: GuardPolicy;
+  foreignAddresses?: ForeignAddresses;
+  // The visitor signed in to the site's own accounts.
+  visitor: SiteVisitor;
   transcript: RefObject<ChatMessage[]>;
   // Where the messages of each turn begin in the transcript, turn by turn.
   turnStarts: RefObject<number[]>;
@@ -73,12 +93,14 @@ export interface KeptChat {
 }
 
 // What the chat shows and runs: its turns as rendered and as written last, whether an answer runs, and the answer
-// itself.
+// itself, with whether the last one failed with an error a browser's cancellation as the page goes gives
+// (chatRun.ts).
 interface KeptRun {
   turns: ChatTurn[];
   busy: boolean;
   latestTurns: RefObject<ChatTurn[]>;
   answer: RefObject<RunningAnswer | null>;
+  cancelledFailure: RefObject<boolean>;
 }
 
 // What answered the page during this visit, once it took back what it may: `free` for the free answers alone,
@@ -122,7 +144,7 @@ function putBack(saved: SavedConversation, kept: KeptChat, conversationRef: RefO
   kept.turnStarts.current = [
     ...startsOf(saved.exchanges), ...kept.turnStarts.current.map((start) => start + messages.length),
   ];
-  const guard = kept.activeGuard.current ?? createChatGuard(kept.guards);
+  const guard = kept.activeGuard.current ?? createChatGuard(kept.guards, { foreignAddresses: kept.foreignAddresses });
   guard.remember(kept.transcript.current);
   kept.activeGuard.current = guard;
   kept.setGuard(guard);
@@ -134,7 +156,16 @@ function putBack(saved: SavedConversation, kept: KeptChat, conversationRef: RefO
 // forgotten as the visitor disconnected is not written back as the page goes. Neither do the free answers once an
 // account connected the page: the turns it shows are that account's. Returns who it kept the conversation for, or null
 // when it kept nothing.
-function save(key: string, kept: KeptChat, answered: Answered, conversationId: string): Answerer | null {
+interface SaveCall {
+  answered: Answered;
+  conversationId: string;
+  // Whether the page is going: the answer it was streaming, and the one whose request the browser cancelled as it
+  // unloaded, are kept as stopped, so the page that shows the chat next keeps the question. A failure the page leaving
+  // does not explain is not one of them (`cancelledFailure`), and its turn stays out as on a page that stays.
+  left?: boolean;
+}
+
+function save(key: string, kept: KeptChat, { answered, conversationId, left = false }: SaveCall): Answerer | null {
   const answering = answererOf(kept.client.state);
   if (!answering || (answering.free && answered === 'linked')) {
     return null;
@@ -145,10 +176,11 @@ function save(key: string, kept: KeptChat, answered: Answered, conversationId: s
   const asKept = running?.asKept;
   const shown = asKept && turns.length > 0 ? turns.with(-1, asKept(turns.at(-1)!)) : turns;
   const conversation = keptConversation({ turns: shown, busy: running !== null, transcript: kept.transcript.current,
-    starts: kept.turnStarts.current });
+    starts: kept.turnStarts.current }, { left, cancelled: kept.running.cancelledFailure.current });
   const { account, signInId, free } = answering;
   writeConversation(key,
-    { ...conversation, open, account, ...(signInId && { signInId }), ...(free && { free }), conversationId });
+    { ...conversation, open, account, ...(signInId && { signInId }), ...(free && { free }), conversationId,
+      ...(kept.visitor && { visitor: kept.visitor }) });
   return answering;
 }
 
@@ -167,18 +199,26 @@ function leftBehind(kept: KeptChat, keptFor: string | null | undefined): boolean
 
 // Takes back what an earlier page kept under `key`, when the account that answers this page may go on with it. A
 // conversation of another account, or of another sign in, is forgotten, since its questions and its tools' results
-// belong to that sign in. The free answers leave it instead, for its account to take back once it connects, and get
-// null.
+// belong to that sign in, and so is one of another visitor of the site. The free answers leave another account's
+// instead, for its account to take back once it connects, and get null, as does a page whose site does not tell yet
+// who is signed in. The calls of its last answer wait for the tool source only on a page that asked nothing yet. A
+// question the page already sent comes after them, and resuming them would stop its answer and write into its turn, so
+// they get the interrupted result within their own exchange.
 function takeBack(key: string, answering: Answerer, kept: KeptChat, conversationRef: RefObject<string | null>):
   boolean | null {
-  const saved = readConversation(key, undefined, kept.resumes);
+  const asked = kept.turnStarts.current.length > 0;
+  // Once the free answers ended, no model reads the result of a waiting call, so the call reads as interrupted.
+  const resumes = kept.resumes && !asked && answeringState(kept.client.state) !== null;
+  const saved = readConversation(key, undefined, resumes);
   if (!saved) {
     return false;
   }
-  if (!belongsTo(saved, answering)) {
-    if (answering.free) {
-      return null;
-    }
+  const claim = visitorClaim(saved.visitor, kept.visitor);
+  const answered = belongsTo(saved, answering);
+  if (claim === 'wait' || (claim === 'take' && !answered && answering.free)) {
+    return null;
+  }
+  if (claim === 'forget' || !answered) {
     forgetSaved(key);
     return false;
   }
@@ -188,8 +228,8 @@ function takeBack(key: string, answering: Answerer, kept: KeptChat, conversation
 
 // Claims the key for this chat of the page, takes back what an earlier page kept the first time the page connects,
 // and forgets it when a page that was connected loses its AI (`LOST`). A wallet that is locked or failed, a page that
-// has not connected yet, and the end of the free answers keep it.
-function useTakeBack(key: string | null, client: AiConnect, latest: RefObject<KeptChat>,
+// has not connected yet, and the end of the free answers keep it. A visitor the site tells later is read then.
+function useTakeBack({ key, client, visitor }: KeptChat, latest: RefObject<KeptChat>,
   { answeredRef, ownsRef, conversationRef }: KeptProgress) {
   const [restored, setRestored] = useState(false);
   useEffect(() => {
@@ -220,23 +260,25 @@ function useTakeBack(key: string | null, client: AiConnect, latest: RefObject<Ke
       unsubscribe();
       release();
     };
-  }, [client, key, latest, answeredRef, ownsRef, conversationRef]);
+  }, [client, key, visitor, latest, answeredRef, ownsRef, conversationRef]);
   return restored;
 }
 
 // Keeps the conversation each time an answer ends and as the page goes, once the page took back what an earlier page
 // kept: the empty conversation a page opens with replaces nothing. Turns kept for a sign in the page lost are kept no
-// more (`signInLeft`). Returns `keep`, which a running answer calls each time it writes into the conversation, so that
-// write is kept at once, whether the page closes or the chat leaves it right after, and the ref of the sign in the
-// conversation was kept for last, undefined before the chat kept any.
-function useSaving(key: string | null, { turns, busy }: KeptRun, latest: RefObject<KeptChat>,
+// more (`signInLeft`). A visitor who signs in to the site has the conversation kept as theirs at once. Returns
+// `keep`, which a running answer calls each time it writes into the conversation, so that write is kept at once,
+// whether the page closes or the chat leaves it right after, and the ref of the sign in the conversation was kept for
+// last, undefined before the chat kept any.
+function useSaving({ key, visitor, running: { turns, busy } }: KeptChat, latest: RefObject<KeptChat>,
   { answeredRef, ownsRef, conversationRef }: KeptProgress) {
   const keptForRef = useRef<string | null | undefined>(undefined);
-  const keep = useCallback(() => {
+  const keep = useCallback((left = false) => {
     if (!key || answeredRef.current === 'none' || !ownsRef.current || leftBehind(latest.current, keptForRef.current)) {
       return;
     }
-    const answering = save(key, latest.current, answeredRef.current, conversationRef.current ??= newConversationId());
+    const answering = save(key, latest.current, { answered: answeredRef.current, left,
+      conversationId: conversationRef.current ??= newConversationId() });
     if (answering) {
       keptForRef.current = answering.signInId;
     }
@@ -245,13 +287,16 @@ function useSaving(key: string | null, { turns, busy }: KeptRun, latest: RefObje
     if (!busy) {
       keep();
     }
-  }, [keep, turns, busy]);
+  }, [keep, turns, busy, visitor]);
   useEffect(() => {
     if (!key || typeof window === 'undefined') {
       return undefined;
     }
-    window.addEventListener('pagehide', keep);
-    return () => window.removeEventListener('pagehide', keep);
+    // The page is going: the answer it was streaming, and the one whose request the browser cancelled as it unloaded,
+    // are kept as stopped, so the page that shows the chat next keeps the question.
+    const leave = () => keep(true);
+    window.addEventListener('pagehide', leave);
+    return () => window.removeEventListener('pagehide', leave);
   }, [key, keep]);
   return { keep, keptForRef };
 }
@@ -290,8 +335,8 @@ export function useKeptConversation(kept: KeptChat): {
     latest.current = kept;
   });
   const progress = { answeredRef, ownsRef, conversationRef };
-  const restored = useTakeBack(key, kept.client, latest, progress);
-  const { keep, keptForRef } = useSaving(key, kept.running, latest, progress);
+  const restored = useTakeBack(kept, latest, progress);
+  const { keep, keptForRef } = useSaving(kept, latest, progress);
   useKeptForSource(key, kept.client, keep, keptForRef);
   const conversationId = useCallback(
     () => (key && ownsRef.current ? conversationRef.current ??= newConversationId() : undefined), [key]);

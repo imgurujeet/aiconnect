@@ -14,6 +14,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { AiConnect } from '@tensorpass/aiconnect';
 import { INTERRUPTED_RESULT } from './interruptedCalls.ts';
 import { builtInModuleMessages } from './moduleMessages.ts';
+import type { ModuleMessages } from './moduleMessages.ts';
 import type { PartsProviderProps } from './parts.ts';
 import type { Locale } from './pickerMessages.ts';
 import type { ChatTurn, ToolActivity } from './useAiChat.ts';
@@ -124,6 +125,45 @@ test('a list takes the direction of the text above it, so its numbers stay in on
   assert.match(draw('- 42\n- שקט'), /<ul dir="rtl">/);
 });
 
+test('a phone number and a price written with spaces keep their order in an Arabic answer', () => {
+  const draw = (text: string) => renderToStaticMarkup(createElement(parts.PartsProvider, {
+    locale: 'ar',
+    children: createElement(parts.AnswerText, { text, streaming: false, linkAllowed: NO_LINKS }),
+  }));
+  const isolated = (text: string) => [...draw(text).matchAll(/<bdo dir="ltr">(.*?)<\/bdo>/g)].map((match) => match[1]);
+  assert.deepEqual(isolated('اتصل بنا على 0555 12 34 56، السعر 12 900 دج.'), ['0555 12 34 56', '12 900']);
+  assert.match(draw('السعر 12 900 دج.'), /<p>السعر <bdo dir="ltr">12 900<\/bdo> دج\.<\/p>/);
+  assert.match(draw('الهاتف: **اتصل على +213555123456**'), /<strong>اتصل على <bdo dir="ltr">\+213555123456<\/bdo><\/strong>/);
+  assert.match(draw('رقم هاتفك هو ٠١٠ ١٢٣٤ ٥٦٧٨، لكنه'), /<p>رقم هاتفك هو <bdo dir="ltr">٠١٠ ١٢٣٤ ٥٦٧٨<\/bdo>، لكنه<\/p>/);
+  assert.deepEqual(isolated('| الاسم | الهاتف |\n|---|---|\n| سعاد | 0555 12 34 56 |'), ['0555 12 34 56']);
+  assert.deepEqual(isolated('**WhatsApp** : *0555 12 34 56*، **الهاتف** : *0666 12 34 56*'), ['0666 12 34 56']);
+  assert.match(draw('يصل الطلب خلال 5 أيام.'), /<p>يصل الطلب خلال 5 أيام\.<\/p>/);
+});
+
+test('the Arabic and Hebrew words of an address stay in a <bdi>, which reads them right to left', () => {
+  const draw = (text: string) => renderToStaticMarkup(createElement(parts.PartsProvider, {
+    locale: 'ar',
+    children: createElement(parts.AnswerText, { text, streaming: false, linkAllowed: () => true }),
+  }));
+  assert.match(draw('العروض في http://shop.example/عروض/2024/12 حتى نهاية الشهر.'),
+    /dir="ltr"[^>]*>shop\.example\/<bdi>عروض<\/bdi>\/2024\/12<\/a>/);
+  assert.match(draw('ההחזרות בכתובת http://shop.example/he/החזרות'),
+    /dir="ltr"[^>]*>shop\.example\/he\/<bdi>החזרות<\/bdi><\/a>/);
+});
+
+test('inline code reads left to right in an Arabic or Hebrew answer, and the number after it keeps its order', () => {
+  const draw = (text: string) => renderToStaticMarkup(createElement(parts.PartsProvider, {
+    locale: 'ar',
+    children: createElement(parts.AnswerText, { text, streaming: false, linkAllowed: NO_LINKS }),
+  }));
+  assert.match(draw('حزمة npm هي \x60@tensorpass/aiconnect-elements\x60، وثبتها.'),
+    /<p>حزمة npm هي <code dir="ltr">@tensorpass\/aiconnect-elements<\/code>، وثبتها\.<\/p>/);
+  assert.match(draw('הוסיפו \x60--save-dev\x60 וקובץ \x60.env\x60'),
+    /<code dir="ltr">--save-dev<\/code> וקובץ <code dir="ltr">\.env<\/code>/);
+  assert.match(draw('اتصل عبر \x60WhatsApp\x60 0555 12 34 56 اليوم'),
+    /<code dir="ltr">WhatsApp<\/code> <bdo dir="ltr">0555 12 34 56<\/bdo> اليوم/);
+});
+
 test('a tool still working when the visitor stopped the answer shows as stopped, not running', () => {
   const call = { id: 'c1', name: 'search', arguments: { query: 'calm reads' } };
   const turn: ChatTurn = { question: 'Which book next?', answer: '', tools: [{ call, result: null }] };
@@ -153,16 +193,16 @@ test('a long tool argument is cut by characters, so an emoji at the cut stays wh
   }));
   // `query ` and 52 letters put the emoji across the cut in UTF-16 units.
   const cut = draw(`${'a'.repeat(52)}🎉🎉🎉 gifts`);
-  const args = /<span class="aic-tool-args">([^<]*)<\/span>/.exec(cut)?.[1] ?? '';
+  const args = /<span class="aic-tool-args">([^<]*)<br\/>/.exec(cut)?.[1] ?? '';
   assert.equal(args, `query ${'a'.repeat(52)}🎉…`, cut);
   assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(args), args);
   // `query ` and 54 emoji make 60 characters, which fit, and one emoji more is cut to 59 and the ellipsis.
-  assert.ok(draw('🎉'.repeat(54)).includes(`>query ${'🎉'.repeat(54)}</span>`));
+  assert.ok(draw('🎉'.repeat(54)).includes(`>query ${'🎉'.repeat(54)}<br/>`));
   for (const count of [55, 60, 5000]) {
-    assert.ok(draw('🎉'.repeat(count)).includes(`>query ${'🎉'.repeat(53)}…</span>`), `${count} emoji`);
+    assert.ok(draw('🎉'.repeat(count)).includes(`>query ${'🎉'.repeat(53)}…<br/>`), `${count} emoji`);
   }
   const short = draw('calm reads 📚');
-  assert.ok(short.includes('<span class="aic-tool-args">query calm reads 📚</span>'), short);
+  assert.ok(short.includes('<span class="aic-tool-args">query calm reads 📚<br/></span>'), short);
 });
 
 test('a call whose outcome is unknown shows as stopped, and only a call that failed says so', () => {
@@ -176,6 +216,48 @@ test('a call whose outcome is unknown shows as stopped, and only a call that fai
   assert.ok(!unknown.includes(toolFailed), unknown);
   const failed = draw('Tool error: Give a title');
   assert.ok(failed.includes('data-status="failed"') && failed.includes(toolFailed), failed);
+});
+
+test('finished calls of an ended answer fold into one line, and a failed, approved or lost one keeps its own', () => {
+  const call = (id: string, name: string) => ({ id, name, arguments: { id } });
+  const tools: ToolActivity[] = [
+    { call: call('a', 'search_books'), result: 'Piranesi' },
+    { call: call('b', 'place_order'), result: 'Order 1042 placed', approval: { status: 'approved' } },
+    { call: call('c', 'read_book'), result: 'A calm book' },
+    { call: call('d', 'read_stock'), result: 'Tool error: Give a title' },
+    { call: call('e', 'read_price'), result: INTERRUPTED_RESULT },
+  ];
+  const draw = (live: boolean, shown = tools, locale: Locale = 'en') => renderToStaticMarkup(
+    createElement(parts.PartsProvider, {
+      locale, children: createElement(parts.ToolActivityList, { tools: shown, live }),
+    }),
+  );
+  const namesOf = (html: string) => [...html.matchAll(/<code[^>]*>([^<]*)<br\/><\/code>/g)].map((match) => match[1]);
+
+  assert.ok(!draw(true).includes('<details>'), 'no call folds while the answer comes');
+  assert.deepEqual(namesOf(draw(true)), tools.map((activity) => activity.call.name));
+  const [, folded, own] = /<details>(.*)<\/details>(.*)/.exec(draw(false))!;
+  assert.ok(folded.includes('2 steps done'), folded);
+  assert.deepEqual(namesOf(folded), ['search_books', 'read_book']);
+  assert.deepEqual(namesOf(own), ['place_order', 'read_stock', 'read_price']);
+  assert.ok(!draw(false, tools.slice(0, 2)).includes('<details>'), 'a single finished call keeps its own line');
+  for (const [locale, { toolsDone }] of Object.entries(builtInModuleMessages)) {
+    assert.ok(draw(false, tools, locale as Locale).includes(toolsDone.replace('{count}', '2')), locale);
+  }
+});
+
+test('a site whose own words leave the folded line out typechecks and reads the built in words', () => {
+  const { toolsDone, ...words } = builtInModuleMessages.fr;
+  const siteWords: ModuleMessages = words;
+  const page = renderToStaticMarkup(createElement(parts.PartsProvider, {
+    locale: 'fr',
+    moduleMessages: siteWords,
+    children: createElement(parts.ToolActivityList, {
+      live: false,
+      tools: ['a', 'b'].map((id) => ({ call: { id, name: 'search_books', arguments: {} }, result: 'Piranesi' })),
+    }),
+  }));
+  assert.ok(page.includes(toolsDone.replace('{count}', '2')), page);
 });
 
 test('an approved action whose outcome is unknown says so in sight, in each language', () => {
@@ -214,7 +296,7 @@ test('a link drawn in the answer shows its bold and code, not their marks', () =
     children: createElement(parts.AnswerText, { text, streaming: false, linkAllowed: () => true }),
   }));
   assert.match(page, /<a href="https:\/\/example\.com\/p"[^>]*><strong>Piranesi<\/strong><\/a>/);
-  assert.match(page, /<a href="https:\/\/example\.com\/n"[^>]*><code>npm i<\/code><\/a>/);
+  assert.match(page, /<a href="https:\/\/example\.com\/n"[^>]*><code dir="ltr">npm i<\/code><\/a>/);
   assert.doesNotMatch(page, /\*\*|\x60/);
 });
 

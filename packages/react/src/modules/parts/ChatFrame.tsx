@@ -2,14 +2,14 @@
 // and its buttons, the account menu beside the close button among them, then the conversation, then the
 // question box, then the site's own line and the TensorPass credit when the site gives them. When the site
 // takes attachments, files dropped anywhere on the frame join the question. The text and the files of a question not
-// sent yet go as the sign in that answered the chat ends, as the chat does (useAiChat.ts), so the next visitor of the
-// tab does not send them with their own account.
+// sent yet go as the sign in that answered the chat ends or its visitor leaves the site's account, as the chat does
+// (useAiChat.ts), so the next visitor of the tab does not send them.
 
 import { useCallback, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { attachmentsOn } from '@tensorpass/aiconnect/attachments';
 import { useAiConnect } from '../../AiConnectProvider.tsx';
-import { useSignInEnd } from '../../useAiChat.ts';
+import { useConversationEnd } from '../../useAiChat.ts';
 import { pointsByTouch } from '../mediaQuery.ts';
 import { ALWAYS_SHOWN, ModuleLayer } from '../moduleLayer.ts';
 import type { ModuleLayerState } from '../moduleLayer.ts';
@@ -17,6 +17,7 @@ import { ModuleField } from '../useFocusHandoff.ts';
 import type { AiModuleProps } from '../types.ts';
 import { AccountBadge } from './AccountBadge.tsx';
 import { AccountMenu } from './AccountMenu.tsx';
+import { AnswerAnnouncement } from './AnswerAnnouncement.tsx';
 import { ApprovalAlert } from './ApprovalAlert.tsx';
 import { DropZone } from './attachments/DropZone.tsx';
 import { useAttachments } from './attachments/useAttachments.ts';
@@ -75,10 +76,10 @@ export function ChatFrame({ module, chat, fieldRef, layer = ALWAYS_SHOWN, ...hea
   const account = state.status === 'connected' ? state.providerName : '';
   const policy = module.attachments;
   const attachments = useAttachments(attachmentsOn(policy) ? policy : undefined);
-  // The question box starts again, with its text and its dictation, under a key each sign in that ends changes.
+  // The question box starts again, with its text and its dictation, under a key each visitor who leaves changes.
   const [box, setBox] = useState(0);
   const { clear } = attachments;
-  useSignInEnd(useCallback(() => {
+  useConversationEnd(module.visitor, useCallback(() => {
     clear();
     setBox((count) => count + 1);
   }, [clear]));
@@ -91,6 +92,7 @@ export function ChatFrame({ module, chat, fieldRef, layer = ALWAYS_SHOWN, ...hea
             <Conversation chat={chat} intro={module.intro ?? moduleMessages.intro} suggestions={module.suggestions}
               toolLabels={module.toolLabels} renderToolResults={module.renderToolResults}
               approvalDetails={module.approvalDetails} />
+            <AnswerAnnouncement chat={chat} />
             {module.approval ? <ApprovalAlert chat={chat} labels={module.toolLabels} /> : null}
             <Composer key={box} busy={chat.busy} held={Boolean(chat.pendingQuestion)}
               placeholder={module.placeholder ?? moduleMessages.placeholder} onSend={chat.ask}
